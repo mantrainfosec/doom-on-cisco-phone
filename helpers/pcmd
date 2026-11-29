@@ -1,0 +1,5 @@
+#!/bin/sh
+# Root CGI backdoor client (shell twin of helpers/phone.py pcmd).
+# Configure via env: PHONE_IP=<phone-ip> (required), PHONE_CGI_PORT (default 8080)
+: "${PHONE_IP:?export PHONE_IP=<phone-ip> first}"
+curl -s -m 15 "http://${PHONE_IP}:${PHONE_CGI_PORT:-8080}/cgi-bin/x.cgi?$(printf '%s' "$1" | base64 -w0)"

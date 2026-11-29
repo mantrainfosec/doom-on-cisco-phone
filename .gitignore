@@ -1,0 +1,6 @@
+stage/
+__pycache__/
+*.pyc
+helpers/gotools/bin/
+helpers/debug/obj/
+helpers/debug/musicharness

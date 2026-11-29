@@ -1,0 +1,20 @@
+# Containerfile.armv5 — the C cross-build image ("localhost/armv5-build")
+#
+# Build once:
+#   podman build -t localhost/armv5-build -f helpers/Containerfile.armv5 .
+#
+# Used by 01installdoom.py for phdoom (Makefile.phone) and the phsnd* daemons.
+# The Go tools do NOT need this image; they build with the stock `golang`
+# image via GOOS=linux GOARCH=arm GOARM=5 (see helpers/build_tools.sh).
+
+FROM docker.io/library/debian:trixie
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        gcc-arm-linux-gnueabi \
+        g++-arm-linux-gnueabi \
+        libc6-dev-armel-cross \
+        make \
+        binutils-arm-linux-gnueabi \
+    && rm -rf /var/lib/apt/lists/*
+
+# sanity: arm-linux-gnueabi-gcc -v, arm-linux-gnueabi-g++ -v

@@ -1,0 +1,35 @@
+# Cross-build of phdoom for the CP-7841 (ARM926EJ-S, ARMv5TE, soft-float, static).
+# Build inside the armv5-build podman image:
+#   podman run --rm -v "$PWD":/src:z -w /src localhost/armv5-build make -f Makefile.phone
+
+CROSS ?= arm-linux-gnueabi-
+CC = $(CROSS)gcc
+CXX = $(CROSS)g++
+
+CFLAGS += -O2 -static -DNORMALUNIX -DLINUX -DCMAP256 \
+          -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 \
+          -Wall -Wno-unused-but-set-variable -fno-strict-aliasing
+LDFLAGS += -static -Wl,--gc-sections
+LIBS += -lm -lpthread
+
+OBJDIR = build-phone
+SRC_DOOM := $(shell grep '^SRC_DOOM' Makefile | sed 's/SRC_DOOM *=//' | tr ' ' '\n' | sed 's/\.o$$/.c/' | grep .)
+SRC := $(patsubst doomgeneric_xlib.c,doomgeneric_phone.c,$(SRC_DOOM)) i_phonesound.c i_oplmusic.c midifile.c mus2mid.c opl_shim.c dbopl.cpp dbopl_glue.cpp
+all: phdoom
+
+OBJS = $(addprefix $(OBJDIR)/, $(patsubst %.cpp,%.o,$(SRC:.c=.o)))
+phdoom: $(OBJS)
+	$(CXX) $(CFLAGS) $(OBJS) -o $@ $(LDFLAGS) $(LIBS)
+	$(CROSS)size $@
+
+$(OBJDIR)/%.o: %.c | $(OBJDIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJDIR)/%.o: %.cpp | $(OBJDIR)
+	$(CXX) $(CFLAGS) -Wno-write-strings -c $< -o $@
+
+$(OBJDIR):
+	mkdir -p $(OBJDIR)
+
+clean:
+	rm -rf $(OBJDIR) phdoom
