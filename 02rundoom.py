@@ -73,7 +73,8 @@ def main():
     ph.banner("Audio sink (phsndd + supervisor)")
     out = ph.pcmd(
         "pidof phsndd >/dev/null && echo RUNNING || "
-        "( sh -c 'while true; do /tmp/phsndd >>/tmp/phsndd.log 2>&1; sleep 1; done' & ) ; sleep 1; pidof phsndd"
+        "( sh -c 'while true; do /tmp/phsndd >>/tmp/phsndd.log 2>&1; sleep 1; "
+        "done' </dev/null >/dev/null 2>&1 & ) ; sleep 1; pidof phsndd"
     )
     print("  phsndd pid:", out.strip())
 
