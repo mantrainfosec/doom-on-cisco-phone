@@ -7,7 +7,8 @@ supervisor. With --full also restarts the media server and mphone via their
 init scripts (use this if audio stayed wedged after a bad session).
 
 NEVER kill restart_mgr, and never leave mphone dead — the watchdog reboots
-the phone within ~60 s. This script only ever SIGCONTs mphone.
+the phone within ~60 s. This script only ever SIGCONTs mphone. phdoom blocks
+SIGTERM (DispmanX client lib), so every kill escalates to SIGKILL.
 
 Usage: python3 99recover.py [--full]
 """
@@ -42,6 +43,7 @@ def main():
         ph.banner("Stopping DOOM session")
         print(ph.pcmd(
             "kill $(pidof phdoom) 2>/dev/null; sleep 1; "
+            "kill -9 $(pidof phdoom) 2>/dev/null; sleep 1; "
             "echo stopped: phdoom=$(pidof phdoom)").strip())
         print("\nPhone UI should be back. To play again: 02rundoom.py")
         return
@@ -49,6 +51,7 @@ def main():
     ph.banner("Stopping DOOM session")
     print(ph.pcmd(
         "kill $(pidof phdoom) 2>/dev/null; "
+        "kill -9 $(pidof phdoom) 2>/dev/null; "
         "kill $(ps | grep '[p]ulse.sh' | awk '{print $1}') 2>/dev/null; "
         "kill $(ps | grep 'while true' | grep phsndd | awk '{print $1}') 2>/dev/null; "
         "kill $(pidof phsndd) 2>/dev/null; "

@@ -52,7 +52,7 @@ def main():
         print(ph.pcmd("echo 200 > /sys/class/backlight/pwm-backlight/brightness; "
                       "cat /sys/class/backlight/pwm-backlight/brightness").strip())
         ph.banner("Starting phdoom")
-        ph.pcmd("kill $(pidof phdoom) 2>/dev/null; sleep 1")
+        ph.pcmd("kill $(pidof phdoom) 2>/dev/null; kill -9 $(pidof phdoom) 2>/dev/null; sleep 1")
         ph.pcmd(
             "( /tmp/phdoom -iwad /tmp/doom1.wad -fps %d -maxframes %d >/tmp/play.log 2>&1 & )"
             % (a.fps, a.maxframes))
@@ -85,7 +85,7 @@ def main():
     print("  pulse.sh:", out.strip() or "started")
 
     ph.banner("Starting phdoom")
-    ph.pcmd("kill $(pidof phdoom) 2>/dev/null; sleep 1")
+    ph.pcmd("kill $(pidof phdoom) 2>/dev/null; kill -9 $(pidof phdoom) 2>/dev/null; sleep 1")
     sound = "" if a.no_sound else "-sound "
     ph.pcmd(
         "( /tmp/phdoom -iwad /tmp/doom1.wad -fps %d -maxframes %d %s>/tmp/play.log 2>&1 & )"
