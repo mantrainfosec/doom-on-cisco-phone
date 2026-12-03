@@ -39,6 +39,8 @@
 
 extern int phone_sound_wanted; // set by -nosound in doomgeneric_8845.c
 #define MUSIC_GAIN 1024 // OPL bed gain (8x); dbopl peaks ~6% FS per note
+#define BED_GAIN   150  // GM bed gain, percent (host render peaks ~24k, so
+                        // 1.5x clips only the rare hottest peaks)
 extern int phone_opl_ncb(void);
 extern void phone_opl_render(int16_t *mono, int nsamples); // opl_shim.c
 extern void phone_opl_set_mix_rate(int rate);              // opl_shim.c
@@ -253,7 +255,7 @@ static void music_bed(int16_t *mix)
             int s0 = wb.pcm[idx];
             int s1 = wb.pcm[idx + 1 < wb.pcm_n ? idx + 1 : idx];
             int s = (s0 * (256 - f) + s1 * f) >> 8;
-            int c = mix[i] + s * vol / 127;
+            int c = mix[i] + s * vol * BED_GAIN / (127 * 100);
             if (c > 32767) c = 32767;
             if (c < -32768) c = -32768;
             mix[i] = (int16_t)c;
