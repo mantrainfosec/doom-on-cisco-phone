@@ -22,6 +22,7 @@
 #include <sched.h>
 #include <time.h>
 #include <signal.h>
+#include <dirent.h>
 
 #include "i_sound.h"
 #include "w_wad.h"
@@ -29,7 +30,7 @@
 
 extern int phone_sound_wanted; // set by -sound in doomgeneric_phone.c
 #define MUSIC_GAIN 224  // OPL bed level (96/128 ~ 75%) vs sfx
-static int st_bed, st_mixpk;  // diagnostics: music-bed and final-mix peaks
+static int st_mixpk;  // diagnostics: final-mix peak
 extern int phone_opl_ncb(void);
 extern void phone_opl_render(int16_t *mono, int nsamples); // opl_shim.c
 
@@ -42,6 +43,223 @@ extern void phone_opl_render(int16_t *mono, int nsamples); // opl_shim.c
 #define FRAME_MS   20               // exact sink rate: ms drops bytes if its
 
                                     // internal queue overflows -> misalignment
+// ---------------------------------------------------------------------------
+// GM music bed: pre-rendered FluidSynth tracks in /tmp/music (host pipeline:
+// helpers/rendermusic.py with RATE=16000). i_oplmusic.c calls
+// phone_music_hook() with the MUS lump bytes at RegisterSong time; we match
+// them against the pushed .mus index files and stream the matching
+// IMA-ADPCM file (mono 16 kHz = the sink rate, so no resampling) into the
+// mix, looping at EOF like MUS does. Unknown tracks fall back to OPL2.
+// ---------------------------------------------------------------------------
+#define MUSIC_DIR "/tmp/music"
+
+static const int ad_step[89] = {7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767};
+static const int ad_idx[8] = {-1,-1,-1,-1,2,4,6,8};
+
+static pthread_mutex_t mlock = PTHREAD_MUTEX_INITIALIZER;
+static char mreq[32];                 // pending track name ("" = stop)
+static int mreq_valid;
+static volatile int mvol = 127;       // game music volume 0..127
+
+static struct
+{
+    int fd;
+    off_t data_off; unsigned data_len, fpos;
+    int rate, blockalign;
+    int16_t pred; int stepidx;
+    unsigned char blk[2048];
+    int16_t pcm[8192]; int pcm_n, pcm_base;   // window [base, n)
+    int active;
+} wb = { -1 };
+
+static void bed_stop(void)
+{
+    if (wb.fd >= 0) close(wb.fd);
+    memset(&wb, 0, sizeof wb);
+    wb.fd = -1;
+}
+
+static int riff_open(const char *path)
+{
+    unsigned char h[12], c[8];
+    int fd = open(path, O_RDONLY), ok = -1;
+    off_t off = 0;
+    if (fd < 0) return -1;
+    if (read(fd, h, 12) != 12 || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4))
+        { close(fd); return -1; }
+    off = 12;
+    while (ok != 0)
+    {
+        unsigned sz; off_t body;
+        if (pread(fd, c, 8, off) != 8) break;
+        sz = c[4] | c[5] << 8 | c[6] << 16 | (unsigned)c[7] << 24;
+        body = off + 8;
+        if (memcmp(c, "fmt ", 4) == 0)
+        {
+            unsigned char f[16]; int tag, ch;
+            if (pread(fd, f, 16, body) != 16) break;
+            tag = f[0] | f[1] << 8; ch = f[2] | f[3] << 8;
+            wb.rate = f[4] | f[5] << 8 | f[6] << 16 | (int)f[7] << 24;
+            wb.blockalign = f[12] | f[13] << 8;
+            if (tag != 0x11 || ch != 1 || wb.blockalign < 8 || wb.blockalign > 2048 ||
+                wb.rate < 8000 || wb.rate > 48000)
+                break;
+        }
+        else if (memcmp(c, "data", 4) == 0)
+        { wb.data_off = body; wb.data_len = sz; ok = 0; }
+        off = body + ((sz + 1) & ~1u);
+    }
+    if (ok != 0) { close(fd); return -1; }
+    wb.fd = fd; wb.pcm_n = wb.pcm_base = 0; wb.fpos = 0;
+    return 0;
+}
+
+static void bed_decode_block(void)
+{
+    unsigned char h[4]; int i, k, nb;
+    if (wb.pcm_n + (wb.blockalign - 4) * 2 > 8192)   // drop consumed head
+    {
+        memmove(wb.pcm, wb.pcm + wb.pcm_base, (wb.pcm_n - wb.pcm_base) * 2);
+        wb.pcm_n -= wb.pcm_base; wb.pcm_base = 0;
+    }
+    if (wb.fpos + (unsigned)wb.blockalign > wb.data_len)
+        wb.fpos = 0;                       // loop at EOF (MUS loops)
+    if (pread(wb.fd, h, 4, wb.data_off + wb.fpos) != 4) return;
+    wb.pred = (int16_t)(h[0] | h[1] << 8);
+    wb.stepidx = h[2] > 88 ? 88 : h[2];
+    nb = wb.blockalign - 4;
+    if (pread(wb.fd, wb.blk, nb, wb.data_off + wb.fpos + 4) != nb) return;
+    wb.fpos += wb.blockalign;
+    for (i = 0; i < nb; i++)
+    {
+        int b = wb.blk[i];
+        for (k = 0; k < 2; k++)
+        {
+            int nib = k ? (b >> 4) : (b & 0xF);   // low nibble first
+            int d = ad_step[wb.stepidx];
+            int diff = (((nib & 7) * 2 + 1) * d) >> 3;
+            int v;
+            if (nib & 8) diff = -diff;
+            v = wb.pred + diff;
+            if (v > 32767) v = 32767;
+            if (v < -32768) v = -32768;
+            wb.pred = (int16_t)v;
+            wb.stepidx += ad_idx[nib & 7];
+            if (wb.stepidx < 0) wb.stepidx = 0;
+            if (wb.stepidx > 88) wb.stepidx = 88;
+            wb.pcm[wb.pcm_n++] = wb.pred;
+        }
+    }
+}
+
+static void music_bed(int16_t *mix)
+{
+    int i, vol;
+    pthread_mutex_lock(&mlock);
+    if (mreq_valid)
+    {
+        char name[32]; memcpy(name, mreq, sizeof name); mreq_valid = 0;
+        bed_stop();
+        if (name[0])
+        {
+            char p[64]; snprintf(p, sizeof p, MUSIC_DIR "/%s.adp", name);
+            if (riff_open(p) == 0)
+            { wb.active = 1; fprintf(stderr, "phonesound: GM bed %s\n", name); }
+        }
+    }
+    vol = mvol;
+    pthread_mutex_unlock(&mlock);
+
+    if (!wb.active)
+    {   // OPL2 fallback (silence when no song is playing)
+        static int16_t mbuf[FRAME_SAMP];
+        phone_opl_render(mbuf, FRAME_SAMP);
+        for (i = 0; i < FRAME_SAMP; i++)
+        {
+            int c;
+            c = mix[i] + mbuf[i] * MUSIC_GAIN / 128;
+            if (c > 32767) c = 32767;
+            if (c < -32768) c = -32768;
+            mix[i] = (int16_t)c;
+        }
+        return;
+    }
+    {
+        unsigned step = (unsigned)(((long long)wb.rate << 16) / DEV_RATE);
+        int need = (int)((long long)FRAME_SAMP * step >> 16) + 2;
+        int guard = 0;
+        while (wb.pcm_n - wb.pcm_base < need && guard++ < 8)
+            bed_decode_block();
+        if (wb.pcm_n - wb.pcm_base < need) return;   // short/broken file
+        for (i = 0; i < FRAME_SAMP; i++)
+        {
+            long long p = (long long)i * step;   // offset into window
+            int idx = wb.pcm_base + (int)(p >> 16);
+            int f = (int)((p >> 8) & 0xFF);
+            int s0 = wb.pcm[idx];
+            int s1 = wb.pcm[idx + 1 < wb.pcm_n ? idx + 1 : idx];
+            int s = (s0 * (256 - f) + s1 * f) >> 8;
+            int c = mix[i] + s * vol / 127;
+            if (c > 32767) c = 32767;
+            if (c < -32768) c = -32768;
+            mix[i] = (int16_t)c;
+        }
+        wb.pcm_base += (int)((long long)FRAME_SAMP * step >> 16);
+    }
+}
+
+// Hooks called by i_oplmusic.c (game thread). Match the MUS bytes against
+// /tmp/music/*.mus and queue the track for the mixer thread.
+void phone_music_hook(const unsigned char *mus, int len)
+{
+    DIR *d; struct dirent *e; char name[32] = "";
+    d = opendir(MUSIC_DIR);
+    if (d)
+    {
+        while ((e = readdir(d)) != NULL)
+        {
+            char *dot = strrchr(e->d_name, '.');
+            char p[64]; FILE *f; int off, ok = 1, fsz;
+            if (!dot || strcmp(dot, ".mus") != 0) continue;
+            snprintf(p, sizeof p, MUSIC_DIR "/%s", e->d_name);
+            f = fopen(p, "rb");
+            if (!f) continue;
+            fseek(f, 0, SEEK_END); fsz = (int)ftell(f); fseek(f, 0, SEEK_SET);
+            if (fsz != len) { fclose(f); continue; }
+            {
+                unsigned char buf[4096]; size_t got;
+                for (off = 0; off < len; off += (int)got)
+                {
+                    got = fread(buf, 1, sizeof buf, f);
+                    if (got == 0 || memcmp(buf, mus + off, got) != 0) { ok = 0; break; }
+                }
+            }
+            fclose(f);
+            if (ok)
+            {
+                size_t nl = (size_t)(dot - e->d_name);
+                if (nl >= sizeof name) nl = sizeof name - 1;
+                memcpy(name, e->d_name, nl); name[nl] = 0;
+                break;
+            }
+        }
+        closedir(d);
+    }
+    pthread_mutex_lock(&mlock);
+    memset(mreq, 0, sizeof mreq); memcpy(mreq, name, sizeof name);
+    mreq_valid = 1;
+    pthread_mutex_unlock(&mlock);
+}
+
+void phone_music_hook_stop(void)
+{
+    pthread_mutex_lock(&mlock);
+    mreq[0] = 0; mreq_valid = 1;
+    pthread_mutex_unlock(&mlock);
+}
+
+void phone_music_hook_vol(int vol) { mvol = vol; }
+
 typedef struct
 {
     int16_t *pcm;
@@ -124,24 +342,7 @@ static void *mixer_thread(void *arg)
             }
         }
         pthread_mutex_unlock(&vlock);
-        {   // OPL music bed (silence when no song is playing)
-            static int16_t mbuf[FRAME_SAMP];
-            phone_opl_render(mbuf, FRAME_SAMP);
-            {
-                int pk = 0;
-                for (i = 0; i < FRAME_SAMP; i++)
-                {
-                    int a = mbuf[i] < 0 ? -mbuf[i] : mbuf[i];
-                    int c;
-                    if (a > pk) pk = a;
-                    c = mix[i] + mbuf[i] * MUSIC_GAIN / 128;
-                    if (c > 32767) c = 32767;
-                    if (c < -32768) c = -32768;
-                    mix[i] = (int16_t)c;
-                }
-                st_bed = pk;
-            }
-        }
+        music_bed(mix);
         if (master_gain != 127)
             for (i = 0; i < FRAME_SAMP; i++)
                 mix[i] = (int16_t)(mix[i] * master_gain / 127);
@@ -189,8 +390,8 @@ static void *mixer_thread(void *arg)
             if (el > 0) usleep((unsigned)(el * 1000));
             else { next = now_ms(); st_late++; }
             if ((st_frames % 200) == 0)
-                fprintf(stderr, "phonesound: frames=%lu slow=%lu late=%lu bed=%d mix=%d ncb=%d\n",
-                        st_frames, st_slow, st_late, st_bed, st_mixpk, phone_opl_ncb());
+                fprintf(stderr, "phonesound: frames=%lu slow=%lu late=%lu mix=%d ncb=%d\n",
+                        st_frames, st_slow, st_late, st_mixpk, phone_opl_ncb());
         }
     }
     return NULL;

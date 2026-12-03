@@ -250,3 +250,14 @@ Also fixed: mixer writes to the FIFO raised SIGPIPE when `phsndd` restarted
 spread 20 Hz–8 kHz, RMS follows the song. Debug method: host harness linking
 the same music sources renders the exact mixer bed; `CAPFILE=` on `phsndd`
 captures the live stream.
+
+### 7.6 Music (GM bed)
+
+The ExtPlay sink is fixed at 16 kHz mono (`ms` has no 22050/44100 paths), so
+the GM route renders the same FluidSynth pipeline as the CP-8845 (§3 of
+`docs/CP8845.md`) at `RATE=16000` — no resampling in the mixer, and the
+speaker's own roll-off hides the 8 kHz bandwidth limit. `helpers/rendermusic.py`
+with `RATE=16000` writes `doom/music16/*.adp`; `01installdoom.py` pushes
+those plus the `doom/music/*.mus` index to `/tmp/music/`. The bed code in
+`i_phonesound.c` (ADPCM decode + hooks, same design as the 8845) falls back
+to the OPL2 engine for tracks not in the index.

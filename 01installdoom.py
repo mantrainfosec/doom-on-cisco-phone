@@ -159,6 +159,16 @@ def main():
             print("  %-14s SKIP (not built)" % name)
             continue
         ok &= ph.push(local, remote, STAGE)
+    mus_dir = os.path.join(HERE, "doom", "music")
+    mus16_dir = os.path.join(HERE, "doom", "music16")
+    if os.path.isdir(mus_dir) and os.path.isdir(mus16_dir):
+        ph.pcmd("mkdir -p /tmp/music")
+        for fn in sorted(os.listdir(mus_dir)):
+            if fn.endswith(".mus"):
+                ok &= ph.push(os.path.join(mus_dir, fn), "/tmp/music/" + fn, mus_dir)
+        for fn in sorted(os.listdir(mus16_dir)):
+            if fn.endswith(".adp"):
+                ok &= ph.push(os.path.join(mus16_dir, fn), "/tmp/music/" + fn, mus16_dir)
     ph.ensure(ok, "some pushes failed — re-run")
 
     ph.banner("Done")
