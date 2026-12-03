@@ -4,6 +4,7 @@ __pycache__/
 helpers/gotools/bin/
 helpers/debug/obj/
 helpers/debug/musicharness
+helpers/debug/mus2mid_cli
 sysroot8845/
 doom/doomgeneric/doomgeneric/build-phone8845/
 doom/doomgeneric/doomgeneric/build-phone/

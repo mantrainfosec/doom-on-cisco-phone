@@ -117,7 +117,12 @@ def main():
         ph.banner("Pushing to phone (md5-verified)")
         ok = ph.push(os.path.join(stage, "phdoom"), "/tmp/phdoom", stage)
         ok &= ph.push_big(os.path.join(stage, "doom1.wad"), "/tmp/doom1.wad", stage)
-        ph.ensure(ok, "some pushes failed — re-run")
+        mus_dir = os.path.join(HERE, "doom", "music")
+        if os.path.isdir(mus_dir):
+            ph.pcmd("mkdir -p /tmp/music")
+            for fn in sorted(os.listdir(mus_dir)):
+                if fn.endswith((".mus", ".adp")):
+                    ok &= ph.push_big(os.path.join(mus_dir, fn), "/tmp/music/" + fn, mus_dir)
         ph.banner("Done")
         print("Next: python3 02rundoom.py --device 8845")
         return

@@ -634,6 +634,13 @@ static void SetChannelVolume(opl_channel_data_t *channel, unsigned int volume,
 
 // Set music volume (0 - 127)
 
+// Optional phone hooks: the 8845 GM WAV bed (i_phonesound_alsa.c) wants to
+// know which MUS is playing, when it stops, and the music volume. Declared
+// weak so builds without them (7841) resolve to NULL and behave as before.
+__attribute__((weak)) void phone_music_hook(const unsigned char *mus, int len);
+__attribute__((weak)) void phone_music_hook_stop(void);
+__attribute__((weak)) void phone_music_hook_vol(int vol);
+
 static void I_OPL_SetMusicVolume(int volume)
 {
     unsigned int i;
@@ -646,6 +653,7 @@ static void I_OPL_SetMusicVolume(int volume)
     // Internal state variable.
 
     current_music_volume = volume;
+    if (phone_music_hook_vol) phone_music_hook_vol(volume);
 
     // Update the volume of all voices.
 
@@ -1570,6 +1578,7 @@ static void I_OPL_StopSong(void)
     // Stop all playback.
 
     OPL_ClearCallbacks();
+    if (phone_music_hook_stop) phone_music_hook_stop();
 
     // Free all voices.
 
@@ -1687,6 +1696,7 @@ static void *I_OPL_RegisterSong(void *data, int len)
     M_remove(filename);
     free(filename);
 
+    if (phone_music_hook) phone_music_hook((const unsigned char *)data, len);
     OPL_Unlock();
 
     return result;

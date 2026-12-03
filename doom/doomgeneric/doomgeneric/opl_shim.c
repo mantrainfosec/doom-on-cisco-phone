@@ -20,8 +20,10 @@ void phone_opl_emu_reset(unsigned rate);
 void phone_opl_emu_write(int reg, int val);
 void phone_opl_emu_gen(int16_t *mono, int n);
 
-#define PHONE_OPL_RATE 48000   // internal render rate; box-decimated 3:1 to 16k
-#define PHONE_MIX_RATE 16000   // output rate; callback clock must track this
+#define PHONE_OPL_RATE 48000   // internal render rate
+#define PHONE_MIX_DEFAULT 16000 // default output rate (7841 sink); the
+static int phone_mix_rate = PHONE_MIX_DEFAULT; // callback clock tracks this
+// 8845 raises it to 48000 via phone_opl_set_mix_rate()
 #define MAX_CB         32      // i_oplmusic schedules ~1 callback per track
 #define SUB_BLOCK      32      // samples per render sub-step (callback jitter)
 
@@ -146,6 +148,10 @@ void OPL_SetPaused(int p) { paused = p; }
 
 int phone_opl_active(void) { return ncb > 0 && !paused; }
 int phone_opl_ncb(void) { return ncb; }
+void phone_opl_set_mix_rate(int rate)
+{
+    if (rate == 16000 || rate == 48000) phone_mix_rate = rate;
+}
 
 void phone_opl_render(int16_t *mono, int nsamples)
 {
@@ -158,7 +164,7 @@ void phone_opl_render(int16_t *mono, int nsamples)
     {
         int s = nsamples > SUB_BLOCK ? SUB_BLOCK : nsamples;
         int i, best;
-        vt_us += (uint64_t) s * 1000000ULL / PHONE_MIX_RATE;
+        vt_us += (uint64_t) s * 1000000ULL / (unsigned) phone_mix_rate;
 
         // Fire every callback whose deadline has passed (callbacks re-arm
         // themselves via OPL_SetCallback; they lock the mutex internally).
@@ -180,14 +186,24 @@ void phone_opl_render(int16_t *mono, int nsamples)
             pthread_mutex_unlock(&mtx);
             cb(d);
         }
-        {   // render at 3x rate and box-average 3:1: anti-aliases the FM
-            // harmonics that would otherwise fold into the 16k output
+        {   // render at PHONE_OPL_RATE and decimate to the mix rate. The
+            // 3:1 box average anti-aliases FM harmonics that would fold into
+            // the 16k output; at a 48k sink no decimation is needed and the
+            // music keeps its full bandwidth.
             static int16_t hi[SUB_BLOCK * 3];
+            int decim = (int)(PHONE_OPL_RATE / (unsigned) phone_mix_rate);
             pthread_mutex_lock(&mtx);
-            phone_opl_emu_gen(hi, s * 3);
+            phone_opl_emu_gen(hi, s * decim);
             pthread_mutex_unlock(&mtx);
-            for (i = 0; i < s; i++)
-                mono[i] = (int16_t)((hi[3 * i] + hi[3 * i + 1] + hi[3 * i + 2]) / 3);
+            if (decim <= 1)
+                for (i = 0; i < s; i++) mono[i] = hi[i];
+            else
+                for (i = 0; i < s; i++)
+                {
+                    int acc = 0, j;
+                    for (j = 0; j < decim; j++) acc += hi[decim * i + j];
+                    mono[i] = (int16_t)(acc / decim);
+                }
         }
         mono += s;
         nsamples -= s;
