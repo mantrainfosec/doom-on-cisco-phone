@@ -1,0 +1,24 @@
+# Containerfile.armv7 — the C cross-build image for the CP-8845 SIP ("localhost/armv7-build")
+#
+# Build once:
+#   podman build -t localhost/armv7-build -f helpers/Containerfile.armv7 .
+#
+# The CP-8845 SIP userland (BCM11140/Kona, dual Cortex-A9) is ARMv7-A with a
+# SOFT-FLOAT ABI: the device libs carry Tag_FP_arch=VFPv3 but no
+# Tag_ABI_VFP_args, i.e. AAPCS soft-float with VFP instructions allowed
+# (-mfloat-abi=softfp). Same compiler triple as the armv5 image; the flags
+# differ. Device binaries link against the phone's own libc 2.13 via
+# --sysroot (see helpers/mk_sysroot8845.sh) so no glibc newer than the
+# phone's is ever referenced.
+
+FROM docker.io/library/debian:trixie
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        gcc-arm-linux-gnueabi \
+        g++-arm-linux-gnueabi \
+        libc6-dev-armel-cross \
+        make \
+        binutils-arm-linux-gnueabi \
+    && rm -rf /var/lib/apt/lists/*
+
+# sanity: arm-linux-gnueabi-gcc -v

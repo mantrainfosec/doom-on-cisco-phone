@@ -19,11 +19,13 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import helpers.phone as ph  # noqa: E402
-
+import helpers.device as dv  # noqa: E402
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", default=None, help="phone IP (default: $PHONE_IP)")
+    ap.add_argument("--device", choices=["auto", "7841", "8845"], default=None,
+                    help="phone model (default: $PHONE_DEVICE or autodetect)")
     ap.add_argument("--full", action="store_true",
                     help="also restart ms + mphone via /etc/init.d (takes ~30 s)")
     a = ap.parse_args()
@@ -32,6 +34,17 @@ def main():
         ph.TARGET = a.target
     ph.ensure(ph.TARGET, "no phone IP: --target or export PHONE_IP")
     ph.ensure(ph.alive(), "backdoor not alive")
+    prof = dv.resolve(a.device, ph.TARGET)
+
+    if prof["audio"] == "none":
+        # CP-8845: phdoom is a DispmanX overlay — killing it restores the UI.
+        # Nothing else was ever paused or restarted.
+        ph.banner("Stopping DOOM session")
+        print(ph.pcmd(
+            "kill $(pidof phdoom) 2>/dev/null; sleep 1; "
+            "echo stopped: phdoom=$(pidof phdoom)").strip())
+        print("\nPhone UI should be back. To play again: 02rundoom.py")
+        return
 
     ph.banner("Stopping DOOM session")
     print(ph.pcmd(

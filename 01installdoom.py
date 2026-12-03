@@ -23,9 +23,11 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import helpers.phone as ph  # noqa: E402
+import helpers.device as dv  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DOOM_SRC = os.path.join(HERE, "doom", "doomgeneric", "doomgeneric")
+SYSROOT8845 = os.path.join(HERE, "sysroot8845")
 GOTOOLS = os.path.join(HERE, "helpers", "gotools")
 PREBUILT = os.path.join(HERE, "helpers", "bin")
 STAGE = os.path.join(HERE, "stage")
@@ -70,11 +72,23 @@ def copy_prebuilt():
         shutil.copy(os.path.join(PREBUILT, f), STAGE)
 
 
+def build_phdoom8845(stage):
+    ph.banner("Building phdoom (podman armv7-build + device sysroot)")
+    ph.ensure(os.path.isdir(SYSROOT8845),
+              "sysroot8845/ missing — run helpers/mk_sysroot8845.sh first")
+    run(["podman", "run", "--rm", "-v", DOOM_SRC + ":/src:z",
+         "-v", SYSROOT8845 + ":/sysroot:z", "-w", "/src",
+         "localhost/armv7-build", "make", "-f", "Makefile.phone8845"])
+    shutil.copy(os.path.join(DOOM_SRC, "phdoom"), stage)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", default=None, help="phone IP (default: $PHONE_IP)")
     ap.add_argument("--lhost", default=None,
                     help="host IP reachable from the phone (default: $PHONE_LHOST)")
+    ap.add_argument("--device", choices=["auto", "7841", "8845"], default=None,
+                    help="phone model (default: $PHONE_DEVICE or autodetect)")
     ap.add_argument("--skip-build", action="store_true",
                     help="skip all builds, push prebuilt helpers/bin binaries")
     ap.add_argument("--prebuilt-go", action="store_true",
@@ -88,6 +102,25 @@ def main():
     ph.ensure(ph.TARGET, "no phone IP: --target or export PHONE_IP")
     ph.ensure(ph.LHOST, "no host IP: --lhost or export PHONE_LHOST")
     ph.ensure(ph.alive(), "backdoor not alive — run 00exploit.py first")
+    prof = dv.resolve(a.device, ph.TARGET)
+    stage = os.path.join(STAGE, "8845" if prof["arch"] == "armv7" else "7841")
+    os.makedirs(stage, exist_ok=True)
+
+    if prof["arch"] == "armv7":
+        # CP-8845: armv7 build against the device sysroot; no audio daemons,
+        # no Go tools, no pulse.sh (DispmanX overlay coexists with the UI).
+        if not a.skip_build:
+            build_phdoom8845(stage)
+        else:
+            shutil.copy(os.path.join(DOOM_SRC, "phdoom"), stage)
+        shutil.copy(os.path.join(HERE, "doom", "doom1.wad"), stage)
+        ph.banner("Pushing to phone (md5-verified)")
+        ok = ph.push(os.path.join(stage, "phdoom"), "/tmp/phdoom", stage)
+        ok &= ph.push_big(os.path.join(stage, "doom1.wad"), "/tmp/doom1.wad", stage)
+        ph.ensure(ok, "some pushes failed — re-run")
+        ph.banner("Done")
+        print("Next: python3 02rundoom.py --device 8845")
+        return
 
     os.makedirs(STAGE, exist_ok=True)
     if a.skip_build:

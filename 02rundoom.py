@@ -24,11 +24,14 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import helpers.phone as ph  # noqa: E402
+import helpers.device as dv  # noqa: E402
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", default=None, help="phone IP (default: $PHONE_IP)")
+    ap.add_argument("--device", choices=["auto", "7841", "8845"], default=None,
+                    help="phone model (default: $PHONE_DEVICE or autodetect)")
     ap.add_argument("--fps", type=int, default=20)
     ap.add_argument("--maxframes", type=int, default=36000,
                     help="auto-exit after N frames (default 30 min @ 20 fps)")
@@ -39,6 +42,30 @@ def main():
         ph.TARGET = a.target
     ph.ensure(ph.TARGET, "no phone IP: --target or export PHONE_IP")
     ph.ensure(ph.alive(), "backdoor not alive — run 00exploit.py first")
+    prof = dv.resolve(a.device, ph.TARGET)
+
+    if prof["audio"] == "none":
+        # CP-8845: DispmanX overlay above the Java UI — no freeze, no audio
+        # daemon (sound deferred; see docs/CP8845.md). Just light the panel
+        # and launch.
+        ph.banner("Backlight")
+        print(ph.pcmd("echo 200 > /sys/class/backlight/pwm-backlight/brightness; "
+                      "cat /sys/class/backlight/pwm-backlight/brightness").strip())
+        ph.banner("Starting phdoom")
+        ph.pcmd("kill $(pidof phdoom) 2>/dev/null; sleep 1")
+        ph.pcmd(
+            "( /tmp/phdoom -iwad /tmp/doom1.wad -fps %d -maxframes %d >/tmp/play.log 2>&1 & )"
+            % (a.fps, a.maxframes))
+        time.sleep(6)
+        pid = ph.pcmd("pidof phdoom").strip()
+        ph.ensure(pid, "phdoom died — /tmp/play.log:\n" + ph.pcmd("tail -20 /tmp/play.log"))
+        print("  phdoom pid:", pid)
+        print("\n--- /tmp/play.log ---")
+        print(ph.pcmd("tail -6 /tmp/play.log").strip())
+        print("\nControls (dial pad): 2 fwd | 5 back | 4/6 turn | 1/3/7/9 strafe | "
+              "* fire | Select use/enter | 0 run | Menu/Back = Esc")
+        print("Stop: python3 99recover.py")
+        return
 
     ph.banner("Backlight")
     print(ph.pcmd("/tmp/phwrite -bl 1").strip() or "  on (ioctl 0x4004460B)")

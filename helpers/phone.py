@@ -14,6 +14,7 @@ import functools
 import hashlib
 import http.server
 import os
+import shutil
 import socket
 import subprocess
 import threading
@@ -115,6 +116,106 @@ def pull_b64(remote_path, target=None):
         return base64.b64decode(blob)
     except Exception:
         return b""
+
+
+PUT_PORT = int(os.environ.get("PHONE_PUT_PORT", "8882"))
+
+
+def pull_put(remote_path, name=None, target=None, timeout=30):
+    """Pull a file off the phone via gzip + HTTP PUT to a one-shot receiver.
+
+    The CGI readback truncates around ~100 KB; this is the big-file channel
+    (the 8845 screenshot tool dumps 1.5 MB). Requires the phone to reach
+    LHOST:PUT_PORT. Returns the decompressed bytes (b"" on failure).
+    """
+    if not LHOST:
+        raise SystemExit("[!] no host IP: export PHONE_LHOST")
+    name = name or os.path.basename(remote_path)
+    box = {}
+    done = threading.Event()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_PUT(self):
+            n = int(self.headers.get("Content-Length", 0))
+            box["data"] = self.rfile.read(n)
+            self.send_response(200)
+            self.end_headers()
+            done.set()
+
+        def log_message(self, *a):
+            pass
+
+    try:
+        srv = http.server.ThreadingHTTPServer((LHOST, PUT_PORT), Handler)
+    except OSError as e:
+        raise SystemExit("[!] cannot bind %s:%d (%s) — free it or set PHONE_PUT_PORT"
+                         % (LHOST, PUT_PORT, e))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        out = pcmd(
+            "gzip -c %s > /tmp/_pp.gz && curl -s -m %d -T /tmp/_pp.gz "
+            "http://%s:%d/%s; rc=$?; rm -f /tmp/_pp.gz; echo RC=$rc"
+            % (remote_path, timeout, LHOST, PUT_PORT, name),
+            target=target, timeout=timeout + 15)
+        if not done.wait(timeout):
+            return b""
+        import gzip
+        return gzip.decompress(box.get("data", b""))
+    finally:
+        srv.shutdown()
+
+
+def push_big(local_path, remote_path, serve_dir, target=None, quiet=False):
+    """Push a >1 MB file: gzip on host, split into 600 KB parts (the phone's
+    curl fails on transfers over ~1 MB), reassemble + gunzip on the phone,
+    md5-verified. Parts are written into serve_dir (served like push does)
+    and removed afterwards."""
+    import gzip
+    tgt = target or TARGET
+    want = md5sum(local_path)
+    serve_dir = os.path.abspath(serve_dir or os.path.dirname(local_path))
+    base = start_http_server(serve_dir)
+    stem = "_big_%s" % os.path.basename(remote_path)
+    gz = os.path.join(serve_dir, stem + ".gz")
+    parts = []
+    try:
+        with open(local_path, "rb") as fin, gzip.open(gz, "wb") as fout:
+            shutil.copyfileobj(fin, fout)
+        with open(gz, "rb") as f:
+            i = 0
+            while True:
+                chunk = f.read(600000)
+                if not chunk:
+                    break
+                name = "%s.part%02d" % (stem, i)
+                with open(os.path.join(serve_dir, name), "wb") as pf:
+                    pf.write(chunk)
+                parts.append(name)
+                i += 1
+        for name in parts:
+            out = pcmd("curl -s -m 60 -o /tmp/%s %s/%s && md5sum /tmp/%s"
+                       % (name, base, name, name), target=tgt, timeout=90)
+            got = out.split()[0] if out.split() else ""
+            if got != md5sum(os.path.join(serve_dir, name)):
+                if not quiet:
+                    print("  part %s FAILED" % name)
+                return False
+        out = pcmd(
+            "cat /tmp/{s}.part* > /tmp/_big.gz && gunzip -c /tmp/_big.gz > {r}.new "
+            "&& mv -f {r}.new {r} && rm -f /tmp/{s}.part* /tmp/_big.gz && md5sum {r}"
+            .format(s=stem, r=remote_path), target=tgt, timeout=60)
+    finally:
+        for name in parts + [stem + ".gz"]:
+            try:
+                os.unlink(os.path.join(serve_dir, name))
+            except OSError:
+                pass
+    got = out.split()[0] if out.split() else ""
+    ok = got == want
+    if not quiet:
+        print("  %-14s %s (%s)" % (os.path.basename(remote_path),
+                                   "OK" if ok else "FAILED", got[:8] or "no md5"))
+    return ok
 
 
 def ensure(cond, msg):

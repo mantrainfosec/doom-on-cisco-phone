@@ -1,0 +1,58 @@
+# Cross-build of phdoom for the CP-8845 SIP (BCM11140 "Kona", dual Cortex-A9,
+# ARMv7-A with SOFT-FLOAT ABI: Tag_FP_arch=VFPv3, no Tag_ABI_VFP_args).
+#
+# Unlike the 7841 build this one is NOT static: the display path needs the
+# phone's own libdispmanx/libvchiq/libvcos, so we link against a sysroot
+# extracted from the phone's squashfs (helpers/mk_sysroot8845.sh) and use our
+# own start8845.S (the phone's glibc 2.13 predates the container's crt1.o ABI).
+#
+#   SYSROOT=/path/to/sysroot8845
+#   podman run --rm -v "$PWD":/src:z -v "$SYSROOT":/sysroot:z -w /src \
+#       localhost/armv7-build make -f Makefile.phone8845
+
+CROSS ?= arm-linux-gnueabi-
+CC = $(CROSS)gcc
+CXX = $(CROSS)g++
+SYSROOT ?= /sysroot
+
+ARCHFLAGS = -march=armv7-a -mfpu=vfpv3 -mfloat-abi=softfp
+CFLAGS += -O2 $(ARCHFLAGS) -D_TIME_BITS=32 -DNORMALUNIX -DLINUX -DCMAP256 \
+          -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 \
+          -Wall -Wno-unused-but-set-variable -fno-strict-aliasing
+LDFLAGS += -nostartfiles -nodefaultlibs \
+           -L$(SYSROOT)/lib -L$(SYSROOT)/usr/lib
+LIBS += $(SYSROOT)/usr/lib/libdispmanx.so -lvchiq -lvcos \
+        $(SYSROOT)/usr/lib/libstdc++.so.6 \
+        $(SYSROOT)/lib/librt.so.1 $(SYSROOT)/lib/libdl.so.2 \
+        $(SYSROOT)/lib/libpthread.so.0 $(SYSROOT)/lib/libm.so.6 \
+        $(SYSROOT)/lib/libc.so.6 $(SYSROOT)/lib/ld-linux.so.3 \
+        $(SYSROOT)/lib/libgcc_s.so.1 -lgcc
+
+OBJDIR = build-phone8845
+SRC_DOOM := $(shell grep '^SRC_DOOM' Makefile | sed 's/SRC_DOOM *=//' | tr ' ' '\n' | sed 's/\.o$$/.c/' | grep .)
+SRC := $(patsubst doomgeneric_xlib.c,doomgeneric_8845.c,$(SRC_DOOM)) \
+       i_phonesound_alsa.c i_oplmusic.c midifile.c mus2mid.c opl_shim.c \
+       dbopl.cpp dbopl_glue.cpp
+
+all: phdoom
+
+OBJS = $(addprefix $(OBJDIR)/, $(patsubst %.cpp,%.o,$(SRC:.c=.o))) $(OBJDIR)/start8845.o
+
+phdoom: $(OBJS)
+	$(CXX) $(CFLAGS) $(OBJS) -o $@ $(LDFLAGS) $(LIBS)
+	$(CROSS)size $@
+
+$(OBJDIR)/%.o: %.c | $(OBJDIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJDIR)/%.o: %.cpp | $(OBJDIR)
+	$(CXX) $(CFLAGS) -Wno-write-strings -fno-sized-deallocation -std=gnu++98 -c $< -o $@
+
+$(OBJDIR)/start8845.o: start8845.S | $(OBJDIR)
+	$(CC) $(ARCHFLAGS) -c $< -o $@
+
+$(OBJDIR):
+	mkdir -p $(OBJDIR)
+
+clean:
+	rm -rf $(OBJDIR) phdoom
