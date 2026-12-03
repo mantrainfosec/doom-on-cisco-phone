@@ -39,8 +39,19 @@ def run(cmd, **kw):
     ph.ensure(r.returncode == 0, "command failed: " + " ".join(cmd))
 
 
+def _rm_stale_phdoom():
+    # Both device Makefiles link to the same phdoom path; without removing a
+    # binary built by the other Makefile, make sees a fresh target and skips
+    # the relink — pushing the wrong device's build.
+    try:
+        os.remove(os.path.join(DOOM_SRC, "phdoom"))
+    except FileNotFoundError:
+        pass
+
+
 def build_phdoom():
     ph.banner("Building phdoom (podman armv5-build)")
+    _rm_stale_phdoom()
     run(["podman", "run", "--rm", "-v", DOOM_SRC + ":/src:z", "-w", "/src",
          "localhost/armv5-build", "make", "-f", "Makefile.phone"])
     shutil.copy(os.path.join(DOOM_SRC, "phdoom"), STAGE)
@@ -76,6 +87,7 @@ def build_phdoom8845(stage):
     ph.banner("Building phdoom (podman armv7-build + device sysroot)")
     ph.ensure(os.path.isdir(SYSROOT8845),
               "sysroot8845/ missing — run helpers/mk_sysroot8845.sh first")
+    _rm_stale_phdoom()
     run(["podman", "run", "--rm", "-v", DOOM_SRC + ":/src:z",
          "-v", SYSROOT8845 + ":/sysroot:z", "-w", "/src",
          "localhost/armv7-build", "make", "-f", "Makefile.phone8845"])
