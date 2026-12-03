@@ -58,27 +58,37 @@ def md5sum(path):
 
 
 
-_SERVED = set()  # (bind, port, directory) servers started by this process
+_SERVED = {}  # (bind, directory) -> port; one server per dir per process
 
 
 def start_http_server(directory, port=None, bind=None):
-    """Serve `directory` on host:port in a daemon thread; return base URL."""
+    """Serve `directory` on host:port in a daemon thread; return base URL.
+    One server per (bind, directory); if the port is taken (e.g. by our own
+    server for another directory) the next free port is used."""
     bind = bind or LHOST
     port = port or HTTP_PORT
     if not bind:
         raise SystemExit("[!] no host IP: export PHONE_LHOST (address the phone can reach)")
     directory = os.path.abspath(directory)
-    key = (bind, port, directory)
+    key = (bind, directory)
     if key not in _SERVED:
         handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=directory)
         try:
             httpd = http.server.ThreadingHTTPServer((bind, port), handler)
-        except OSError as e:
-            raise SystemExit("[!] cannot bind %s:%d (%s) — port held by another process? "
-                             "free it or set PHONE_HTTP_PORT" % (bind, port, e))
+        except OSError:
+            for p in range(port + 1, port + 11):
+                try:
+                    httpd = http.server.ThreadingHTTPServer((bind, p), handler)
+                    port = p
+                    break
+                except OSError:
+                    continue
+            else:
+                raise SystemExit("[!] cannot bind %s:%d — port held by another process? "
+                                 "free it or set PHONE_HTTP_PORT" % (bind, port))
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
-        _SERVED.add(key)
-    return "http://%s:%d" % (bind, port)
+        _SERVED[key] = port
+    return "http://%s:%d" % (bind, _SERVED[key])
 
 
 def push(local_path, remote_path, serve_dir, target=None, quiet=False):
